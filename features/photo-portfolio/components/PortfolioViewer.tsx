@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState, type ReactNode, type TouchEvent } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type TouchEvent } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
 import { ChevronLeft, ChevronRight, Grid2X2, Maximize2, Minimize2, PanelBottom } from "lucide-react";
 import type { PortfolioCollection } from "../types";
@@ -10,15 +10,56 @@ import PhotoShare from "./PhotoShare";
 import styles from "../portfolio.module.css";
 import { archiveHref, archivePageSize } from "../lib/archive";
 
+type ViewerMode = "view" | "index";
+
+const seriesModeKey = "portfolio-series-view-mode";
+const seriesModeEvent = "portfolio-series-view-mode-change";
+let unsavedSeriesMode: ViewerMode | undefined;
+
+const defaultMode = (): ViewerMode => "view";
+const skipSubscription = () => () => {};
+
+function readSeriesMode(): ViewerMode {
+  if (unsavedSeriesMode) return unsavedSeriesMode;
+  try {
+    return window.localStorage.getItem(seriesModeKey) === "index" ? "index" : "view";
+  } catch {
+    return defaultMode();
+  }
+}
+
+function subscribeToSeriesMode(onChange: () => void) {
+  function onStorage(event: StorageEvent) {
+    if (event.key === seriesModeKey || event.key === null) onChange();
+  }
+  window.addEventListener(seriesModeEvent, onChange);
+  window.addEventListener("storage", onStorage);
+  return () => {
+    window.removeEventListener(seriesModeEvent, onChange);
+    window.removeEventListener("storage", onStorage);
+  };
+}
+
+function saveSeriesMode(mode: ViewerMode) {
+  try {
+    window.localStorage.setItem(seriesModeKey, mode);
+    unsavedSeriesMode = undefined;
+  } catch {
+    unsavedSeriesMode = mode;
+  }
+  window.dispatchEvent(new Event(seriesModeEvent));
+}
+
 type Props = Pick<PortfolioCollection, "title" | "description" | "photos" | "isDemo"> & {
   initialSlug?: string; backHref?: string; backLabel?: string; subtitle?: string | null;
   archiveContext?: { query: string; place: string; year: string };
   headerAction?: ReactNode;
   autoAdvance?: boolean;
   preloadNeighbors?: boolean;
+  rememberSeriesMode?: boolean;
 };
 
-export default function PortfolioViewer({ title, description, photos, isDemo, initialSlug, backHref, backLabel = "Back to archive", subtitle, archiveContext, headerAction, autoAdvance = false, preloadNeighbors = false }: Props) {
+export default function PortfolioViewer({ title, description, photos, isDemo, initialSlug, backHref, backLabel = "Back to archive", subtitle, archiveContext, headerAction, autoAdvance = false, preloadNeighbors = false, rememberSeriesMode = false }: Props) {
   const pathname = usePathname();
   const params = useSearchParams();
   const selectedSlug = params.get("photo") || initialSlug;
@@ -29,7 +70,14 @@ export default function PortfolioViewer({ title, description, photos, isDemo, in
     ? `${archiveHref(archiveContext.query, archiveContext.place, archiveContext.year, Math.floor(index / archivePageSize) + 1)}#photo-${photo.slug}`
     : backHref;
   const viewerSubtitle = subtitle === undefined ? (isDemo ? "Demo edit · sequence in progress" : "A photographic sequence") : subtitle;
-  const [mode, setMode] = useState<"view" | "index">("view");
+  const [localMode, setLocalMode] = useState<ViewerMode>("view");
+  const seriesMode = useSyncExternalStore(
+    rememberSeriesMode ? subscribeToSeriesMode : skipSubscription,
+    rememberSeriesMode ? readSeriesMode : defaultMode,
+    defaultMode,
+  );
+  const mode = rememberSeriesMode ? seriesMode : localMode;
+  const setMode = rememberSeriesMode ? saveSeriesMode : setLocalMode;
   const [captions, setCaptions] = useState(false);
   const [paused, setPaused] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);

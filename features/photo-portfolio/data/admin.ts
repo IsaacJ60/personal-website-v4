@@ -115,24 +115,63 @@ export const getSelectionDraft = cache(async () => {
   return { collection, photos, selectedIds };
 });
 
-export const seriesDraftPageSize = 10;
+export type SeriesAdminDraft = {
+  id: string;
+  title: string;
+  sort_order: number;
+  updated_at: string;
+  legacy_bundle_id: string | null;
+  status: "published" | "archived" | "draft";
+  hasDraftEdits: boolean;
+  photoCount: number;
+  photoTitles: string[];
+};
 
-export async function getSeriesDrafts(page: number) {
+export async function getSeriesDrafts(): Promise<SeriesAdminDraft[]> {
   const client = await requirePortfolioAdmin();
-  const start = (page - 1) * seriesDraftPageSize;
-  const { data, count, error } = await client.from("photo_v3_collections")
-    .select(`
-      id, title, legacy_bundle_id, updated_at, photo_v3_collection_photos(count),
-      publication:photo_v3_publications!photo_v3_publications_draft_id_fkey(
-        draft_revision,live:photo_v3_collections!photo_v3_publications_live_id_fkey(published,public_view)
-      )
-    `, { count: "exact" })
-    .eq("kind", "series").eq("published", false).eq("is_public_copy", false)
-    .order("updated_at", { ascending: false }).order("id")
-    .range(start, start + seriesDraftPageSize - 1);
-  if (page > 1 && (error?.code === "PGRST103" || data?.length === 0)) return null;
-  if (error || count === null) throw new Error("Could not load the Series drafts.");
-  return { drafts: data, total: count };
+  const drafts: SeriesAdminDraft[] = [];
+  for (let offset = 0; ; offset += 1000) {
+    const { data, error } = await client.from("photo_v3_collections")
+      .select(`
+        id,title,sort_order,legacy_bundle_id,updated_at,
+        publication:photo_v3_publications!photo_v3_publications_draft_id_fkey(
+          draft_revision,live:photo_v3_collections!photo_v3_publications_live_id_fkey(published,public_view)
+        )
+      `)
+      .eq("kind", "series").eq("published", false).eq("is_public_copy", false)
+      .order("sort_order").order("id").range(offset, offset + 999);
+    if (error) throw new Error("Could not load the Series drafts.");
+    drafts.push(...data.map(({ publication, ...draft }): SeriesAdminDraft => ({
+      ...draft,
+      status: publication?.live?.published
+        ? publication.live.public_view === "archive" ? "archived" : "published" : "draft",
+      hasDraftEdits: !!publication?.live?.published && publication.draft_revision !== draft.updated_at,
+      photoCount: 0,
+      photoTitles: [],
+    })));
+    if (data.length < 1000) break;
+  }
+  const byId = new Map(drafts.map((draft) => [draft.id, draft]));
+  // Bound IN filters as well as response sizes. Joining each membership to its
+  // single photo avoids a separately truncated nested photo-title array.
+  for (let start = 0; start < drafts.length; start += 100) {
+    const ids = drafts.slice(start, start + 100).map((draft) => draft.id);
+    for (let offset = 0; ; offset += 1000) {
+      const { data, error } = await client.from("photo_v3_collection_photos")
+        .select("collection_id,photo:photo_v3_photos!photo_v3_collection_photos_photo_id_fkey(title)")
+        .in("collection_id", ids).order("collection_id").order("photo_id").range(offset, offset + 999);
+      if (error) throw new Error("Could not load the Series photograph titles.");
+      for (const member of data) {
+        const draft = byId.get(member.collection_id);
+        if (draft) {
+          draft.photoCount++;
+          if (member.photo) draft.photoTitles.push(member.photo.title);
+        }
+      }
+      if (data.length < 1000) break;
+    }
+  }
+  return drafts;
 }
 
 export const getSeriesDraft = cache(async (id: string) => {

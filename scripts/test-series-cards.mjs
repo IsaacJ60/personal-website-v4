@@ -48,3 +48,21 @@ test('a collection with no anonymously visible photos never becomes a public car
   });
   assert.deepEqual(await getSeriesCards(), []);
 });
+
+test('public cards request custom ranks and retain that order within each public placement', async t => {
+  const ordered = [
+    ['Zulu', 'series'], ['Beta', 'archive'], ['Aardvark', 'series'], ['Alpha', 'archive'],
+  ];
+  t.mock.method(globalThis, 'fetch', async input => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    if (url.pathname.endsWith('_photos')) return Response.json(photos);
+    assert.equal(url.searchParams.get('order'), 'sort_order.asc,id.asc');
+    return Response.json(ordered.map(([title, public_view], sort_order) => ({
+      id: title, slug: title.toLowerCase(), title, public_view, sort_order, kind: 'series',
+      photo_v3_collection_photos: [{ photo_id: ids[0], position: 0 }],
+    })));
+  });
+  const cards = await getSeriesCards();
+  assert.deepEqual(cards.filter(card => card.publicView === 'series').map(card => card.title), ['Zulu', 'Aardvark']);
+  assert.deepEqual(cards.filter(card => card.publicView === 'archive').map(card => card.title), ['Beta', 'Alpha']);
+});

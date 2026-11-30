@@ -682,6 +682,14 @@ export type Database = {
           public_slug: string
         }[]
       }
+      photo_v3_reorder_series: {
+        Args: {
+          p_original_ids: string[]
+          p_original_ranks: number[]
+          p_series_ids: string[]
+        }
+        Returns: undefined
+      }
       photo_v3_save_and_publish_draft: {
         Args: {
           p_cover_photo_id?: string

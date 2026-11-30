@@ -16,7 +16,8 @@ registerHooks({ resolve(specifier, context, next) {
 process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://example.supabase.co';
 process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_test';
 process.env.ADMIN_USER_ID = 'test-admin';
-const { getAdminPhotoLibrary, isSeriesPublishingReady } = await import('../features/photo-portfolio/data/admin.ts');
+const { getAdminPhotoLibrary, getSeriesDrafts, isSeriesPublishingReady } = await import('../features/photo-portfolio/data/admin.ts');
+const { filterSeriesDrafts } = await import('../features/photo-portfolio/lib/series-list.ts');
 const series = ['City', 'Still', 'WC'].map((title, index) => ({ id: `series-${index}`, title }));
 const photos = series.map((owner, index) => {
   const id = `00000000-0000-4000-8000-00000000000${index}`;
@@ -69,4 +70,131 @@ test('missing ownership and unresolved owners cannot silently collapse into one 
 test('connection failures are not mistaken for an unapplied migration', async t => {
   fixture(t, null, { code: '503', message: 'Unavailable' });
   await assert.rejects(isSeriesPublishingReady(), /Could not check series publishing setup/);
+});
+
+function draftListFixture({ drafts = [], members = [], subject = 'test-admin', fail } = {}) {
+  const calls = [];
+  globalThis.seriesAdminClient = {
+    auth: { async getClaims() { return { data: { claims: { sub: subject } } }; } },
+    from(table) {
+      const call = { table, filters: [], orders: [] };
+      const query = {
+        select(value) { call.projection = value; return query; },
+        eq(...args) { call.filters.push(args); return query; },
+        in(field, ids) { assert.equal(field, 'collection_id'); call.ids = ids; return query; },
+        order(field) { call.orders.push(field); return query; },
+        async range(start, end) {
+          calls.push({ ...call, start, end });
+          assert.equal(end - start + 1, 1000);
+          if (fail?.(table, start)) return { data: null, error: { message: 'Unavailable' } };
+          if (table === 'photo_v3_collections') {
+            assert.deepEqual(call.filters, [['kind', 'series'], ['published', false], ['is_public_copy', false]]);
+            assert.deepEqual(call.orders, ['sort_order', 'id']);
+            assert.ok(!call.projection.includes('*'));
+            return { data: drafts.slice(start, end + 1), error: null };
+          }
+          assert.equal(table, 'photo_v3_collection_photos');
+          assert.deepEqual(call.orders, ['collection_id', 'photo_id']);
+          assert.ok(call.ids.length <= 100);
+          assert.ok(call.projection.includes('photo_v3_photos!photo_v3_collection_photos_photo_id_fkey(title)'));
+          return { data: members.filter(member => call.ids.includes(member.collection_id)).slice(start, end + 1), error: null };
+        },
+      };
+      return query;
+    },
+  };
+  return calls;
+}
+
+const draftRow = (id, publication = null) => ({ id, title: `Series ${id}`, sort_order: 0,
+  legacy_bundle_id: null, updated_at: '2026-11-27T00:00:00Z', publication });
+
+test('series list loads all draft and membership batches with only contained photo titles', async () => {
+  const drafts = Array.from({ length: 1005 }, (_, index) => ({ ...draftRow(`draft-${index}`), sort_order: index }));
+  const members = Array.from({ length: 1005 }, (_, index) => ({ collection_id: drafts[0].id, photo: { title: `Contained ${index}` } }));
+  members.push({ collection_id: drafts[1004].id, photo: { title: 'Last batch photo' } },
+    { collection_id: 'live-copy', photo: { title: 'Live only' } },
+    { collection_id: 'selected-work', photo: { title: 'Selected only' } });
+  const calls = draftListFixture({ drafts, members });
+  const result = await getSeriesDrafts();
+  assert.equal(result.length, 1005);
+  assert.deepEqual(result.map(row => row.id), drafts.map(row => row.id));
+  assert.equal(new Set(result.map(row => row.id)).size, 1005);
+  assert.equal(result[0].photoCount, 1005);
+  assert.deepEqual(result[0].photoTitles, members.slice(0, 1005).map(member => member.photo.title));
+  assert.equal(result[1].photoCount, 0);
+  assert.deepEqual(result[1].photoTitles, []);
+  assert.deepEqual(result[1004].photoTitles, ['Last batch photo']);
+  assert.deepEqual(calls.filter(call => call.table === 'photo_v3_collections').map(call => call.start), [0, 1000]);
+  assert.equal(calls.filter(call => call.table === 'photo_v3_collection_photos').length, 12);
+});
+
+test('series list derives publication status and keeps draft edits separate', async () => {
+  const publication = (published, public_view, draft_revision = '2026-11-27T00:00:00Z') => ({
+    draft_revision, live: { published, public_view },
+  });
+  draftListFixture({ drafts: [draftRow('never'), draftRow('inactive', publication(false, 'archive', 'older')),
+    draftRow('public', publication(true, 'series')), draftRow('archive', publication(true, 'archive')),
+    draftRow('edited-public', publication(true, 'series', 'older')), draftRow('edited-archive', publication(true, 'archive', 'older')),
+    draftRow('missing-live', { draft_revision: 'older', live: null })] });
+  const result = await getSeriesDrafts();
+  assert.deepEqual(result.map(row => row.status), ['draft', 'draft', 'published', 'archived', 'published', 'archived', 'draft']);
+  assert.deepEqual(result.map(row => row.hasDraftEdits), [false, false, false, false, true, true, false]);
+});
+
+test('series list handles empty catalogs and blocks unauthenticated or non-admin reads', async () => {
+  const emptyCalls = draftListFixture();
+  assert.deepEqual(await getSeriesDrafts(), []);
+  assert.equal(emptyCalls.length, 1);
+  for (const subject of [null, 'other-user']) {
+    const calls = draftListFixture({ subject });
+    await assert.rejects(getSeriesDrafts(), /Redirect/);
+    assert.equal(calls.length, 0);
+  }
+});
+
+test('series list fails rather than returning partial drafts or photo-title batches', async () => {
+  const drafts = Array.from({ length: 1001 }, (_, index) => draftRow(`draft-${index}`));
+  draftListFixture({ drafts, fail: (table, start) => table === 'photo_v3_collections' && start === 1000 });
+  await assert.rejects(getSeriesDrafts(), /Could not load the Series drafts/);
+  const members = Array.from({ length: 1001 }, () => ({ collection_id: drafts[0].id, photo: { title: 'Contained' } }));
+  draftListFixture({ drafts: drafts.slice(0, 1), members,
+    fail: (table, start) => table === 'photo_v3_collection_photos' && start === 1000 });
+  await assert.rejects(getSeriesDrafts(), /Could not load the Series photograph titles/);
+});
+
+const discoverableSeries = [
+  { ...draftRow('c'), title: 'City', sort_order: 2, status: 'published', photoTitles: ['Night walk'], hasDraftEdits: true },
+  { ...draftRow('a'), title: 'Flowers', sort_order: 1, status: 'archived', photoTitles: ['CITY garden'] },
+  { ...draftRow('b'), title: 'Still life', sort_order: 0, status: 'draft', photoTitles: ['Flowers in a vase'], updated_at: '2026-11-28T00:00:00Z' },
+];
+const visibleIds = (search = '', status = 'all', sort = 'custom', drafts = discoverableSeries) =>
+  filterSeriesDrafts(drafts, search, status, sort).map(row => row.id);
+
+test('series discovery matches trimmed case-insensitive names and saved photo titles with combined statuses', () => {
+  assert.deepEqual(visibleIds('  cItY  '), ['a', 'c']);
+  assert.deepEqual(visibleIds('flowers'), ['b', 'a']);
+  assert.deepEqual(visibleIds('city', 'archived'), ['a']);
+  assert.deepEqual(visibleIds('city', 'published'), ['c']);
+  assert.deepEqual(visibleIds('city', 'draft'), []);
+  assert.deepEqual(visibleIds('no matching title'), []);
+  assert.deepEqual(visibleIds('   '), ['b', 'a', 'c']);
+  for (const status of ['published', 'archived', 'draft']) {
+    assert.equal(filterSeriesDrafts(discoverableSeries, '', status, 'custom')[0].status, status);
+  }
+});
+
+test('series discovery sorts without changing saved order and uses rank then ID to break ties', () => {
+  assert.deepEqual(visibleIds('', 'all', 'name-asc'), ['c', 'a', 'b']);
+  assert.deepEqual(visibleIds('', 'all', 'name-desc'), ['b', 'a', 'c']);
+  assert.deepEqual(visibleIds('', 'all', 'updated'), ['b', 'a', 'c']);
+  assert.deepEqual(visibleIds('', 'all', 'status'), ['c', 'a', 'b']);
+  const tied = ['z', 'b', 'a'].map((id, index) => ({ ...discoverableSeries[0], id,
+    title: index === 0 ? 'SAME' : 'same', sort_order: index === 0 ? 1 : 0 }));
+  for (const sort of ['custom', 'name-asc', 'name-desc', 'updated', 'status']) {
+    assert.deepEqual(visibleIds('', 'all', sort, tied), ['a', 'b', 'z']);
+  }
+  assert.deepEqual(discoverableSeries.map(row => row.id), ['c', 'a', 'b']);
+  assert.deepEqual(discoverableSeries.map(row => row.sort_order), [2, 1, 0]);
+  assert.deepEqual(visibleIds('', 'all', 'custom', []), []);
 });

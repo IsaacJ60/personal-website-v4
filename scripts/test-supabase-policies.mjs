@@ -1099,6 +1099,102 @@ test('existing series adds private library photos without altering its live snap
 });
 
 const publicViewsMigration = await readMigration('_series_public_views.sql');
+const seriesOrderMigration = await readMigration('_persist_series_order.sql');
+const seriesOrderConflictMigration = await readMigration('_fix_series_order_conflict_response.sql');
+
+test('series order backfill, atomic admin reorder, revisions and publication lifecycle',async()=>{
+  const db=await createSeriesDatabase();
+  try {
+    for(const sql of [ownershipMigration,photoSelectionMigration,publicViewsMigration]) await db.exec(sql);
+    const privateId=await adminCommit(db,()=>newSeries(db,'Private'));
+    const first=await adminCommit(db,()=>newSeries(db,'First'));
+    const second=await adminCommit(db,()=>newSeries(db,'Second'));
+    await adminCommit(db,async()=>{
+      await addOwnedPhoto(db,first);
+      await addOwnedPhoto(db,second,'00000000-0000-4000-8000-000000000095');
+      await publishSeries(db,first);
+      await publishSeries(db,second);
+    });
+    const live=async id=>(await db.query('SELECT live_id FROM public.photo_v3_publications WHERE draft_id=$1',[id])).rows[0].live_id;
+    const firstLive=await live(first), secondLive=await live(second);
+    await adminCommit(db,()=>db.query('UPDATE public.photo_v3_collections SET sort_order=8 WHERE id=$1',[firstLive]));
+    await adminCommit(db,()=>db.query('UPDATE public.photo_v3_collections SET sort_order=3 WHERE id=$1',[secondLive]));
+    const collections=async()=>(await db.query('SELECT * FROM public.photo_v3_collections ORDER BY id')).rows;
+    const withoutRanks=rows=>rows.map(({sort_order,...row})=>row);
+    const before=await collections();
+    await db.exec(seriesOrderMigration);
+    await db.exec(seriesOrderConflictMigration);
+    const after=await collections();
+    assert.deepEqual(withoutRanks(after),withoutRanks(before));
+    const snapshot=async()=>(await db.query("SELECT id,sort_order FROM public.photo_v3_collections WHERE kind='series' AND NOT is_public_copy ORDER BY sort_order,id")).rows;
+    assert.deepEqual(await snapshot(),[{id:second,sort_order:0},{id:first,sort_order:1},{id:privateId,sort_order:2}]);
+    const original=await snapshot();
+    const reorder=(ids,base=original)=>db.query('SELECT public.photo_v3_reorder_series($1,$2,$3)',[ids,base.map(r=>r.id),base.map(r=>r.sort_order)]);
+    const ids=original.map(r=>r.id);
+    for(const [role,user] of [['anon',null],['anon',admin],['authenticated',null],['authenticated',otherUser]]) {
+      await assert.rejects(asRole(db,role,user,()=>reorder(ids)),/permission denied|Administrator access required/);
+    }
+    const selected=after.find(r=>r.kind==='selected').id;
+    for(const invalid of [ids.slice(1),[first,first,privateId],[selected,first,privateId],
+      [firstLive,first,privateId],['00000000-0000-4000-8000-000000000099',first,privateId],
+      [null,first,privateId],null]) {
+      await assert.rejects(adminCommit(db,()=>reorder(invalid)),/Invalid complete series order|Series order or list changed/);
+      assert.deepEqual(await collections(),after);
+    }
+    // Keep a draft-only title edit and an inactive snapshot across the reorder.
+    await adminCommit(db,async()=>{
+      await db.query("UPDATE public.photo_v3_collections SET title='Unpublished edit' WHERE id=$1",[first]);
+      await db.query('SELECT public.photo_v3_unpublish_draft($1,(SELECT updated_at FROM public.photo_v3_collections WHERE id=$2))',[second,secondLive]);
+    });
+    const contentBefore=await collections();
+    const publicationsBefore=(await db.query('SELECT * FROM public.photo_v3_publications ORDER BY draft_id')).rows;
+    const membersBefore=(await db.query('SELECT * FROM public.photo_v3_collection_photos ORDER BY collection_id,position')).rows;
+    await adminCommit(db,()=>reorder([privateId,second,first]));
+    const ordered=await collections();
+    assert.deepEqual(withoutRanks(ordered),withoutRanks(contentBefore));
+    assert.deepEqual((await db.query('SELECT * FROM public.photo_v3_publications ORDER BY draft_id')).rows,publicationsBefore);
+    assert.deepEqual((await db.query('SELECT * FROM public.photo_v3_collection_photos ORDER BY collection_id,position')).rows,membersBefore);
+    assert.equal(ordered.find(r=>r.id===firstLive).sort_order,2);
+    assert.equal(ordered.find(r=>r.id===secondLive).sort_order,1);
+    assert.equal(ordered.find(r=>r.id===firstLive).title,'First');
+    const orderConflict = error => error.code === 'PT409' && /Series order or list changed/.test(error.message);
+    await assert.rejects(adminCommit(db,()=>reorder(ids)),orderConflict);
+    const current=await snapshot();
+    const appended='00000000-0000-4000-8000-000000000098';
+    await adminCommit(db,()=>db.query('SELECT public.photo_v3_save_series_draft($1,$2,$3,$4)',[appended,'Appended','',[]]));
+    assert.equal((await snapshot()).find(r=>r.id===appended).sort_order,3);
+    await assert.rejects(adminCommit(db,()=>reorder(current.map(r=>r.id),current)),orderConflict);
+    await db.exec(`CREATE FUNCTION public.reject_order_test() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+      IF NEW.sort_order=0 AND NEW.id='${appended}'::uuid THEN RAISE EXCEPTION 'Simulated order failure'; END IF;
+      RETURN NEW; END $$;
+      CREATE TRIGGER reject_order_test BEFORE UPDATE ON public.photo_v3_collections
+        FOR EACH ROW EXECUTE FUNCTION public.reject_order_test();`);
+    const full=await snapshot(), rollbackBefore=await collections();
+    await assert.rejects(adminCommit(db,()=>reorder([appended,second,first,privateId],full)),/Simulated order failure/);
+    assert.deepEqual(await collections(),rollbackBefore);
+    await db.exec('DROP TRIGGER reject_order_test ON public.photo_v3_collections; DROP FUNCTION public.reject_order_test()');
+    await adminCommit(db,async()=>{
+      await publishSeries(db,first);
+      await publishSeries(db,second);
+      const revision=(await db.query('SELECT updated_at FROM public.photo_v3_collections WHERE id=$1',[first])).rows[0].updated_at;
+      await db.query("SELECT * FROM public.photo_v3_publish_in_view($1,$2,'archive')",[first,revision]);
+    });
+    assert.deepEqual(await snapshot(),full);
+    assert.equal((await collections()).find(r=>r.id===secondLive).sort_order,1);
+    const revision=(await collections()).find(r=>r.id===first).updated_at;
+    await adminCommit(db,()=>db.query("UPDATE public.photo_v3_collections SET title='Content edit',sort_order=7 WHERE id=$1",[first]));
+    assert.notDeepEqual((await collections()).find(r=>r.id===first).updated_at,revision);
+    const touched=(await collections()).find(r=>r.id===first).updated_at;
+    await adminCommit(db,()=>db.query('UPDATE public.photo_v3_collections SET updated_at=clock_timestamp() WHERE id=$1',[first]));
+    assert.notDeepEqual((await collections()).find(r=>r.id===first).updated_at,touched);
+    const photoRevision=(await db.query('SELECT updated_at FROM public.photo_v3_photos WHERE id=$1',[seriesPhoto])).rows[0].updated_at;
+    await adminCommit(db,()=>db.query('UPDATE public.photo_v3_photos SET title=title WHERE id=$1',[seriesPhoto]));
+    assert.notDeepEqual((await db.query('SELECT updated_at FROM public.photo_v3_photos WHERE id=$1',[seriesPhoto])).rows[0].updated_at,photoRevision);
+    const proc=(await db.query("SELECT prosecdef,proconfig FROM pg_proc WHERE proname='photo_v3_reorder_series'")).rows[0];
+    assert.equal(proc.prosecdef,false);
+    assert.ok(proc.proconfig.includes('search_path=""'));
+  } finally { await db.close(); }
+});
 test('public placements separate Series and Archive while Selected Work accepts either and drafts stay private',async()=>{
   const db=await createSeriesDatabase();
   try{

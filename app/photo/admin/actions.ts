@@ -67,6 +67,37 @@ export async function logout() {
   redirect("/photo/admin/login");
 }
 
+export async function saveSeriesOrder(
+  ids: string[], original: { id: string; sort_order: number }[],
+): Promise<PublicationResult> {
+  const client = await requirePortfolioAdmin();
+  if (!Array.isArray(ids) || !Array.isArray(original) || ids.length !== original.length
+    || !Array.from(ids).every((id) => typeof id === "string" && portfolioUuid.test(id))
+    || new Set(ids).size !== ids.length
+    || !Array.from(original).every((row) => row && typeof row.id === "string" && portfolioUuid.test(row.id)
+      && Number.isInteger(row.sort_order) && row.sort_order >= 0 && row.sort_order <= 2147483647)
+    || new Set(original.map((row) => row.id)).size !== original.length) {
+    return { ok: false, message: "The series order couldn’t be saved. Reload and try again." };
+  }
+  const originalIds = new Set(original.map((row) => row.id));
+  if (ids.some((id) => !originalIds.has(id))) {
+    return { ok: false, message: "The series order couldn’t be saved. Reload and try again." };
+  }
+  const { error } = await client.rpc("photo_v3_reorder_series", {
+    p_series_ids: ids,
+    p_original_ids: original.map((row) => row.id),
+    p_original_ranks: original.map((row) => row.sort_order),
+  });
+  if (error) return { ok: false, message: error.code === "PT409" || error.code === "40001"
+    ? "The series order or list changed in another window. Reload to get the latest order before saving."
+    : "Couldn’t save the series order. Your changes are still here; please try again." };
+  updateTag("photo-series-cards");
+  revalidatePath("/photo/admin/series");
+  revalidatePath("/photo/series");
+  revalidatePath("/photo/archive");
+  return { ok: true };
+}
+
 export async function saveSelectionDraft(collectionId: string, revision: string, photoIds: string[]): Promise<DraftResult> {
   const client = await requirePortfolioAdmin();
   if (typeof collectionId !== "string" || !portfolioUuid.test(collectionId) || typeof revision !== "string" || !Number.isFinite(Date.parse(revision))
