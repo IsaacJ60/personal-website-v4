@@ -5,7 +5,7 @@ import type { PortfolioCollection, PortfolioPhoto } from "../types";
 // The caller supplies the anonymous, published-only catalog. Never use admin data.
 export function portfolioSitemap(origin: string, photos: Pick<PortfolioPhoto, "slug" | "updatedAt">[],
   collections: Pick<PortfolioCollection, "slug" | "kind" | "isDemo" | "updatedAt" | "publicView">[]): MetadataRoute.Sitemap {
-  const entries: MetadataRoute.Sitemap = ["/", "/photo", "/photo/series", "/photo/archive", "/photo/about"]
+  const entries: MetadataRoute.Sitemap = ["/", "/photo", "/photo/series", "/photo/archive", "/photo/projects", "/photo/about"]
     .map((path) => ({ url: new URL(path, origin).href }));
   for (const photo of photos) {
     entries.push({ url: new URL(`/photo/photos/${encodeURIComponent(photo.slug)}`, origin).href,

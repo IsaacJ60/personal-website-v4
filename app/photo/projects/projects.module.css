@@ -1,0 +1,113 @@
+.projects {
+  max-width: 1120px;
+  padding-bottom: 40px;
+}
+
+.intro {
+  padding-bottom: clamp(32px, 5vw, 56px);
+}
+
+.intro h2,
+.projectCopy h3 {
+  font-family: var(--portfolio-font-heading), Georgia, serif;
+  font-weight: 400;
+  letter-spacing: -.04em;
+  line-height: 1.08;
+  margin: 0;
+}
+
+.intro h2 { font-size: clamp(2.75rem, 6vw, 4.5rem); }
+.intro p { margin: 12px 0 0; }
+
+.intro p,
+.projectCopy p {
+  color: var(--detail);
+  font-size: 1rem;
+  line-height: 1.65;
+  max-width: 39ch;
+}
+
+.jumpLinks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 22px;
+  margin-top: 18px;
+  font-size: .875rem;
+}
+
+.jumpLinks a[href],
+.workspace a[href] {
+  color: var(--link);
+  text-decoration: underline;
+  text-decoration-color: var(--link-rule);
+  text-underline-offset: 4px;
+}
+
+.jumpLinks a:hover,
+.workspace a:hover { text-decoration-color: currentColor; }
+
+.project {
+  display: grid;
+  grid-template-columns: minmax(195px, 1fr) minmax(0, 2.65fr);
+  gap: clamp(24px, 4vw, 48px);
+  align-items: start;
+  padding-block: clamp(28px, 4vw, 48px);
+  border-top: 1px solid var(--rule);
+  scroll-margin-top: 24px;
+}
+
+.project:focus-visible { outline: 2px solid var(--focus); outline-offset: 6px; }
+.projectCopy h3 { font-size: clamp(2rem, 3.5vw, 3rem); }
+.projectCopy p { margin: 12px 0 0; }
+
+.projectCopy .status {
+  margin: 8px 0 20px;
+  font-size: .875rem;
+}
+
+.download { margin-top: 24px; }
+
+.downloadLink[href] {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 10px 16px;
+  background: var(--ink);
+  color: var(--paper);
+  font-size: .875rem;
+  font-weight: 600;
+}
+
+.downloadLink:hover { background: var(--detail); }
+
+.download p {
+  margin-top: 6px;
+  font-size: .875rem;
+  line-height: 1.5;
+}
+
+.workspace { min-width: 0; }
+
+.project figure { margin: 0; }
+
+.project img {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--surface);
+}
+
+.project figcaption {
+  margin-top: 8px;
+  color: var(--detail);
+  font-size: .875rem;
+  line-height: 1.45;
+}
+
+.teaser { grid-template-columns: minmax(0, 1fr); }
+.teaser .projectCopy h3 { font-size: clamp(1.9rem, 3vw, 2.5rem); }
+.teaser .projectCopy p { max-width: 60ch; }
+
+@media (max-width: 760px) {
+  .project { grid-template-columns: minmax(0, 1fr); }
+}

@@ -12,6 +12,7 @@ const links = [
   { href: "/photo", label: "Selected Work" },
   { href: "/photo/series", label: "Series" },
   { href: "/photo/archive", label: "Archive" },
+  { href: "/photo/projects", label: "Projects" },
   { href: "/photo/about", label: "About / Contact" },
 ];
 

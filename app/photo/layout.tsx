@@ -14,9 +14,9 @@ export const dynamic = "force-dynamic";
 
 export default function PortfolioLayout({ children }: { children: React.ReactNode }) {
   return <div className={`${styles.portfolio} ${portfolioTypography.className}`} data-dark-palette={portfolioDarkPalette}>
-    <a className={styles.skipLink} href="#portfolio-content">Skip to photographs</a>
+    <a className={styles.skipLink} href="#portfolio-content">Skip to content</a>
     <Sidebar wordmarkClassName={portfolioTypography.wordmarkClassName} />
-    <main className={styles.main} id="portfolio-content">
+    <main className={styles.main} id="portfolio-content" tabIndex={-1}>
       {children}
     </main>
   </div>;
